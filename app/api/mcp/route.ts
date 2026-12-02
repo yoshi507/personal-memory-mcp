@@ -1,5 +1,5 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
 import { isAuthorized } from "@/lib/auth";
 import {
@@ -136,9 +136,10 @@ async function handleRequest(request: Request): Promise<Response> {
     });
   }
 
-  // Stateless Streamable HTTP – one fresh server + transport per request
+  // Stateless Streamable HTTP – one fresh server + transport per request.
+  // The web-standard transport takes a Web Request and returns a Web Response.
   const server = createServer();
-  const transport = new StreamableHTTPServerTransport({
+  const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: undefined, // fully stateless
     enableJsonResponse: true,      // simple JSON responses work great on Vercel
   });
@@ -146,9 +147,7 @@ async function handleRequest(request: Request): Promise<Response> {
   await server.connect(transport);
 
   try {
-    // The transport handles the full Streamable HTTP protocol
-    const response = await transport.handleRequest(request);
-    return response ?? new Response(null, { status: 204 });
+    return await transport.handleRequest(request);
   } finally {
     await server.close().catch(() => {});
   }
