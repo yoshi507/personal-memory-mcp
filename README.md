@@ -55,4 +55,4 @@ When a fact is updated, the old version is kept for 4 hours and then removed aut
 
 ## License
 
-No license is set yet. Add one before you accept outside contributions or reuse.
+MIT. See [LICENSE](./LICENSE). You can use, copy, modify, and redistribute this code for any purpose, including commercial use, as long as the copyright notice is kept.
