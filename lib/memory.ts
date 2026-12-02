@@ -5,6 +5,9 @@ import type { Fact } from "./types";
 const INDEX_KEY = "facts:index";
 const factKey = (id: string) => `fact:${id}`;
 
+// Superseded (old) facts are removed automatically after 4 hours.
+const SUPERSEDED_TTL_SECONDS = 4 * 60 * 60;
+
 /**
  * Returns every fact that has not been superseded (current truth).
  * Sorted by fact_date descending (newest first).
@@ -76,7 +79,7 @@ export async function addFact(
 
 /**
  * Soft-update: create a new fact and mark the old one as superseded.
- * History is preserved forever.
+ * The superseded fact expires automatically after 4 hours.
  */
 export async function updateFact(
   oldId: string,
@@ -107,7 +110,7 @@ export async function updateFact(
     superseded_by: null,
   };
 
-  // Mark old as superseded and store the new fact + index entry
+  // Mark old as superseded; KV deletes it 4 hours later
   const updatedOld: Fact = {
     ...old,
     updated_at: now,
@@ -115,7 +118,7 @@ export async function updateFact(
   };
 
   await Promise.all([
-    kv.set(oldKey, updatedOld),
+    kv.set(oldKey, updatedOld, { ex: SUPERSEDED_TTL_SECONDS }),
     kv.set(factKey(newId), neu),
     kv.lpush(INDEX_KEY, newId),
   ]);
