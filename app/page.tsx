@@ -21,6 +21,10 @@ Authorization: Bearer <your-MEMORY_TOKEN>`}
         See the README for deployment steps and how to add this server to
         Composio / Claude / Cursor.
       </p>
+      <p>
+        <a href="/admin">Open the admin UI</a> to browse, search, edit or
+        delete facts (requires your MEMORY_TOKEN).
+      </p>
     </main>
   );
 }

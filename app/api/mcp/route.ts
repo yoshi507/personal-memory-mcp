@@ -7,6 +7,7 @@ import {
   searchFacts,
   addFact,
   updateFact,
+  deleteFact,
 } from "@/lib/memory";
 
 export const runtime = "nodejs";
@@ -15,7 +16,7 @@ export const dynamic = "force-dynamic";
 function createServer() {
   const server = new McpServer({
     name: "personal-memory",
-    version: "1.0.0",
+    version: "1.1.0",
   });
 
   // 1. get_profile
@@ -113,6 +114,34 @@ function createServer() {
         };
       } catch (err) {
         const message = err instanceof Error ? err.message : "Update failed";
+        return {
+          content: [{ type: "text" as const, text: `Error: ${message}` }],
+          isError: true,
+        };
+      }
+    }
+  );
+
+  // 5. delete_memory (new in 1.1.0; the four tools above are unchanged)
+  server.tool(
+    "delete_memory",
+    "Permanently delete a memory fact by ID. Unlike update_memory this keeps no history and cannot be undone — only use it when a fact should be gone entirely, not merely corrected.",
+    {
+      id: z.string().uuid().describe("ID of the fact to delete permanently"),
+    },
+    async ({ id }) => {
+      try {
+        const deleted = await deleteFact(id);
+        return {
+          content: [
+            {
+              type: "text" as const,
+              text: JSON.stringify({ deleted: true, fact: deleted }, null, 2),
+            },
+          ],
+        };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : "Delete failed";
         return {
           content: [{ type: "text" as const, text: `Error: ${message}` }],
           isError: true,

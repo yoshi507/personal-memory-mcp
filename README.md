@@ -41,11 +41,55 @@ To connect a client such as Composio, add a custom MCP server with that URL, use
 | Tool | Purpose |
 |------|---------|
 | `get_profile` | Return all current facts, newest first |
-| `search_memory` | Case-insensitive search over current facts |
+| `search_memory` | Ranked search over current facts (see below) |
 | `add_memory` | Create a new fact |
 | `update_memory` | Create a new fact and mark the old one superseded |
+| `delete_memory` | Permanently delete a fact by ID (new in 1.1.0, no history kept) |
 
-When a fact is updated, the old version is kept for 4 hours and then removed automatically.
+The original four tools keep their exact names, inputs and outputs, so
+existing clients keep working unchanged; `delete_memory` is purely additive.
+When a fact is updated, the old version is kept for 4 hours and then removed
+automatically. Deleting is immediate and permanent — use `update_memory`
+for corrections, `delete_memory` only when a fact should be gone entirely.
+
+### Search
+
+`search_memory` takes the same single free-text `query` and returns the same
+array of facts as before, but results are now ranked by relevance
+(tokenised BM25-style scoring with light stemming and prefix matching)
+instead of plain substring matching. Anything the old substring search
+matched still matches and ranks first; word-order, plural and partial-word
+matches are now found too.
+
+Honest note: this is **not** embedding/semantic search. The deployment only
+has `MEMORY_TOKEN` and KV configured — no embedding-provider key — so true
+semantic search would mean adding a new keyed (usually paid) dependency and
+backfilling vectors for every fact. Ranked keyword search covers the
+practical gap at personal-memory scale with zero new keys, cost or
+migration. If you later add an embeddings key, `lib/search.ts` is the one
+place to swap in vector ranking behind the same tool schema.
+
+## Admin UI
+
+Open `/admin` on your deployment to browse, search, add, edit and delete
+facts in the browser. It is protected by the same `MEMORY_TOKEN`: you enter
+it once, the server sets an `httpOnly`, `SameSite=Strict` session cookie
+(8 hours), and every `/api/admin/*` request requires that cookie or the
+Bearer token. The token is never stored in page JavaScript or
+localStorage, admin responses are `no-store`/`noindex`, and mutations
+require a custom header as a CSRF guard. There is no unauthenticated way to
+read or change facts. Edits in the admin UI use `update_memory` semantics
+(new fact supersedes the old); deletes are permanent and ask for
+confirmation first.
+
+## Development
+
+```bash
+npm ci
+npm test        # vitest, in-memory KV fake — never touches real data
+npm run typecheck
+npm run build
+```
 
 ## Security notes
 
