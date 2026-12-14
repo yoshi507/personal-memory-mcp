@@ -1,6 +1,7 @@
 import { v4 as uuidv4 } from "uuid";
 import type { Fact } from "./types";
 import { rankFacts } from "./search";
+import { paginate, type Page, type PaginationParams } from "./pagination";
 
 /**
  * Storage-agnostic memory logic. `lib/memory.ts` binds this to Vercel KV;
@@ -85,6 +86,22 @@ export function createMemory(kv: KvLike) {
   async function searchFacts(query: string): Promise<Fact[]> {
     const current = await getCurrentFacts();
     return rankFacts(current, query);
+  }
+
+  /**
+   * One page of the profile (newest first), for clients that truncate
+   * large tool results. See lib/pagination.ts for clamping/defaults.
+   */
+  async function getProfilePage(params: PaginationParams): Promise<Page<Fact>> {
+    return paginate(await getCurrentFacts(), params);
+  }
+
+  /** One page of ranked search results; ranking order is preserved. */
+  async function searchFactsPage(
+    query: string,
+    params: PaginationParams
+  ): Promise<Page<Fact>> {
+    return paginate(await searchFacts(query), params);
   }
 
   /** Creates a brand-new fact and adds its id to the index. */
@@ -210,7 +227,15 @@ export function createMemory(kv: KvLike) {
     return existing;
   }
 
-  return { getCurrentFacts, searchFacts, addFact, updateFact, deleteFact };
+  return {
+    getCurrentFacts,
+    searchFacts,
+    getProfilePage,
+    searchFactsPage,
+    addFact,
+    updateFact,
+    deleteFact,
+  };
 }
 
 export type Memory = ReturnType<typeof createMemory>;

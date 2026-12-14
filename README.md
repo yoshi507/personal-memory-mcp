@@ -40,22 +40,52 @@ To connect a client such as Composio, add a custom MCP server with that URL, use
 
 | Tool | Purpose |
 |------|---------|
-| `get_profile` | Return all current facts, newest first |
-| `search_memory` | Ranked search over current facts (see below) |
+| `get_profile` | Return current facts, newest first (paginated, see below) |
+| `search_memory` | Ranked search over current facts (paginated, see below) |
 | `add_memory` | Create a new fact |
 | `update_memory` | Create a new fact and mark the old one superseded |
 | `delete_memory` | Permanently delete a fact by ID (new in 1.1.0, no history kept) |
 
-The original four tools keep their exact names, inputs and outputs, so
-existing clients keep working unchanged; `delete_memory` is purely additive.
+Existing clients keep working unchanged: tool names are the same, and
+calling `get_profile` / `search_memory` exactly as before (no pagination
+arguments) returns exactly what it returned before.
 When a fact is updated, the old version is kept for 4 hours and then removed
 automatically. Deleting is immediate and permanent — use `update_memory`
 for corrections, `delete_memory` only when a fact should be gone entirely.
 
+### Pagination (1.3.0)
+
+As a profile grows, returning every fact in one tool result can exceed
+what some MCP clients will show — the response gets truncated and the
+rest is unreachable. `get_profile` and `search_memory` therefore accept
+optional `limit` and `offset` parameters:
+
+- **Neither parameter** — original behaviour: all facts / all matches as
+  a bare JSON array.
+- **Either parameter** — one page, as an object:
+  `{facts|results, total, returned, offset, limit, has_more, next_offset}`.
+
+To read the whole profile in pages, call `get_profile` with e.g.
+`{"limit": 10, "offset": 0}`, then repeat with `offset` set to the
+previous response's `next_offset` while `has_more` is `true`
+(`next_offset` is `null` on the last page). Same for `search_memory`
+with `{"query": "...", "limit": 10, "offset": 0}`.
+
+Defaults and clamping (values are clamped, never rejected): `limit`
+defaults to 20 when paging and is clamped to 1–100; `offset` defaults
+to 0 and is clamped to ≥ 0. The response reports the effective
+`limit`/`offset` used. An offset past the end returns an empty final
+page, not an error.
+
+Note for Composio users: if your custom tool was created before 1.3.0,
+refresh/re-import the tool schema in Composio so `limit`/`offset` show
+up as parameters; until then calls without them keep working as before.
+
 ### Search
 
-`search_memory` takes the same single free-text `query` and returns the same
-array of facts as before, but results are now ranked by relevance
+`search_memory` takes a single free-text `query` (plus optional
+`limit`/`offset`, see Pagination above) and, without pagination
+arguments, returns the same array of facts as before, ranked by relevance
 (tokenised BM25-style scoring with light stemming and prefix matching)
 instead of plain substring matching. Anything the old substring search
 matched still matches and ranks first; word-order, plural and partial-word
@@ -100,3 +130,14 @@ npm run build
 ## License
 
 MIT. See [LICENSE](./LICENSE). You can use, copy, modify, and redistribute this code for any purpose, including commercial use, as long as the copyright notice is kept.
+
+## Changelog
+
+- **1.3.0** — Optional `limit`/`offset` pagination on `get_profile` and
+  `search_memory` (see Pagination above), so clients that truncate large
+  tool results can page through the whole profile. Fully backwards
+  compatible: no-argument calls return exactly what they did before.
+- **1.2.1** — Major dependency bumps (Next 16, React 19, zod 4, uuid 14,
+  @vercel/kv 3, TypeScript 6).
+- **1.2.0** — Atomic updates, self-cleaning fact index.
+- **1.1.0** — `delete_memory` tool, ranked (BM25-style) search, admin UI.

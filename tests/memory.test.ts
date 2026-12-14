@@ -273,3 +273,118 @@ describe("tokenize/stem", () => {
     expect(stem("linux")).toBe("linux");
   });
 });
+
+describe("pagination (1.3.0)", () => {
+  async function seeded(count: number) {
+    const mem = createMemory(fakeKv());
+    for (let i = 1; i <= count; i++) {
+      await mem.addFact(
+        `Fact number ${i} about Linux`,
+        "test",
+        `2026-01-${String(i).padStart(2, "0")}`
+      );
+    }
+    return mem;
+  }
+
+  it("pages the profile newest-first with metadata", async () => {
+    const mem = await seeded(5);
+    const page1 = await mem.getProfilePage({ limit: 2, offset: 0 });
+    expect(page1.items.map((f) => f.fact)).toEqual([
+      "Fact number 5 about Linux",
+      "Fact number 4 about Linux",
+    ]);
+    expect(page1).toMatchObject({
+      total: 5,
+      returned: 2,
+      offset: 0,
+      limit: 2,
+      has_more: true,
+      next_offset: 2,
+    });
+
+    const page3 = await mem.getProfilePage({ limit: 2, offset: page1.next_offset! + 2 });
+    expect(page3.items.map((f) => f.fact)).toEqual(["Fact number 1 about Linux"]);
+    expect(page3).toMatchObject({ returned: 1, has_more: false, next_offset: null });
+  });
+
+  it("walking next_offset visits every fact exactly once", async () => {
+    const mem = await seeded(7);
+    const seen: string[] = [];
+    let offset: number | null = 0;
+    while (offset !== null) {
+      const page = await mem.getProfilePage({ limit: 3, offset });
+      seen.push(...page.items.map((f) => f.id));
+      offset = page.next_offset;
+    }
+    expect(seen).toHaveLength(7);
+    expect(new Set(seen).size).toBe(7);
+    expect(seen).toEqual((await mem.getCurrentFacts()).map((f) => f.id));
+  });
+
+  it("offset beyond the end returns an empty final page, not an error", async () => {
+    const mem = await seeded(3);
+    const page = await mem.getProfilePage({ limit: 10, offset: 999 });
+    expect(page.items).toEqual([]);
+    expect(page).toMatchObject({
+      total: 3,
+      returned: 0,
+      offset: 999,
+      has_more: false,
+      next_offset: null,
+    });
+  });
+
+  it("clamps limit/offset instead of rejecting them", async () => {
+    const mem = await seeded(3);
+    expect((await mem.getProfilePage({ limit: 0 })).limit).toBe(1);
+    expect((await mem.getProfilePage({ limit: -5 })).limit).toBe(1);
+    expect((await mem.getProfilePage({ limit: 100000 })).limit).toBe(100);
+    expect((await mem.getProfilePage({ limit: 2.9 })).limit).toBe(2);
+    expect((await mem.getProfilePage({ offset: -10 })).offset).toBe(0);
+    expect((await mem.getProfilePage({ offset: 1.7 })).offset).toBe(1);
+    // Non-finite values fall back to defaults (limit 20, offset 0).
+    const nan = await mem.getProfilePage({ limit: NaN, offset: Infinity });
+    expect(nan).toMatchObject({ limit: 20, offset: 0, returned: 3 });
+  });
+
+  it("defaults: offset-only paging uses limit 20", async () => {
+    const mem = await seeded(3);
+    const page = await mem.getProfilePage({ offset: 1 });
+    expect(page).toMatchObject({ limit: 20, offset: 1, returned: 2, total: 3 });
+  });
+
+  it("no-params behaviour is unchanged (bare full list)", async () => {
+    const mem = await seeded(3);
+    expect(await mem.getCurrentFacts()).toHaveLength(3);
+    expect(await mem.searchFacts("Linux")).toHaveLength(3);
+  });
+
+  it("pages search results in ranked order", async () => {
+    const mem = createMemory(fakeKv());
+    await mem.addFact("Linux on the laptop", "test", "2026-01-01");
+    await mem.addFact("Linux Linux Linux everywhere", "test", "2026-01-02");
+    await mem.addFact("Cats are great", "test", "2026-01-03");
+    await mem.addFact("More Linux notes", "test", "2026-01-04");
+
+    const all = await mem.searchFacts("Linux");
+    const page1 = await mem.searchFactsPage("Linux", { limit: 2, offset: 0 });
+    expect(page1.total).toBe(all.length);
+    expect(page1.items.map((f) => f.id)).toEqual(all.slice(0, 2).map((f) => f.id));
+    expect(page1.has_more).toBe(true);
+
+    const page2 = await mem.searchFactsPage("Linux", {
+      limit: 2,
+      offset: page1.next_offset!,
+    });
+    expect(page2.items.map((f) => f.id)).toEqual(all.slice(2).map((f) => f.id));
+    expect(page2.has_more).toBe(false);
+    expect(page2.next_offset).toBeNull();
+  });
+
+  it("search page with no matches is an empty final page", async () => {
+    const mem = await seeded(2);
+    const page = await mem.searchFactsPage("submarine", { limit: 5, offset: 0 });
+    expect(page).toMatchObject({ total: 0, returned: 0, has_more: false, next_offset: null });
+  });
+});
