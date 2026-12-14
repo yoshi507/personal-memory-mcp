@@ -48,13 +48,28 @@ export function createMemory(kv: KvLike) {
     const results = await pipeline.exec();
 
     const facts: Fact[] = [];
-    for (const item of results) {
-      if (item && typeof item === "object" && "id" in item) {
+    const staleIds: string[] = [];
+    // results[i] is the fact for ids[i]: a pipeline keeps call order.
+    for (let i = 0; i < ids.length; i++) {
+      const item = results[i];
+      if (item === null || item === undefined) {
+        // The fact key is gone: its TTL elapsed (superseded fact) or it was
+        // removed outside deleteFact. Drop the dead id from the index so the
+        // index cannot grow forever. lrem is idempotent, so concurrent
+        // readers pruning the same ids are harmless.
+        staleIds.push(ids[i]);
+        continue;
+      }
+      if (typeof item === "object" && "id" in item) {
         const f = item as Fact;
         if (f.superseded_by === null) {
           facts.push(f);
         }
       }
+    }
+
+    if (staleIds.length > 0) {
+      await Promise.all(staleIds.map((id) => kv.lrem(INDEX_KEY, 0, id)));
     }
 
     // newest fact_date first
@@ -91,11 +106,11 @@ export function createMemory(kv: KvLike) {
       superseded_by: null,
     };
 
-    // Store the fact and push its id onto the index (newest at head)
-    await Promise.all([
-      kv.set(factKey(id), fact),
-      kv.lpush(INDEX_KEY, id),
-    ]);
+    // Store the fact, THEN push its id onto the index (newest at head).
+    // Strictly ordered so an index entry never exists before its fact:
+    // index pruning only removes ids whose fact key is missing.
+    await kv.set(factKey(id), fact);
+    await kv.lpush(INDEX_KEY, id);
 
     return fact;
   }
@@ -133,20 +148,44 @@ export function createMemory(kv: KvLike) {
       superseded_by: null,
     };
 
-    // Mark old as superseded; KV deletes it 4 hours later
-    const updatedOld: Fact = {
-      ...old,
+    // Mark old as superseded; KV deletes it 4 hours later.
+    // Built from `current` below, the freshest copy we have seen.
+    const updatedOld = (current: Fact): Fact => ({
+      ...current,
       updated_at: now,
       superseded_by: newId,
-    };
+    });
 
-    await Promise.all([
-      kv.set(oldKey, updatedOld, { ex: SUPERSEDED_TTL_SECONDS }),
-      kv.set(factKey(newId), neu),
-      kv.lpush(INDEX_KEY, newId),
-    ]);
+    // Write the NEW fact first. Until the old one is marked superseded the
+    // data is never at risk: if anything fails, the old fact is still live
+    // and the half-made new one is rolled back. The old order (mark old,
+    // then write new) could lose the fact for good when the second write
+    // failed, because the marked-old copy expires after 4h.
+    await kv.set(factKey(newId), neu);
 
-    return { old: updatedOld, neu };
+    try {
+      // Optimistic concurrency: re-read the old fact and only supersede it
+      // if it is still live. Two writers updating the same fact cannot both
+      // win silently; the loser rolls back and gets an error.
+      const current = await kv.get<Fact>(oldKey);
+      if (!current) {
+        throw new Error(`Fact not found: ${oldId}`);
+      }
+      if (current.superseded_by !== null) {
+        throw new Error(`Fact ${oldId} is already superseded by ${current.superseded_by}`);
+      }
+      await kv.set(oldKey, updatedOld(current), { ex: SUPERSEDED_TTL_SECONDS });
+    } catch (err) {
+      // Best effort: leave no orphan new fact behind.
+      await kv.del(factKey(newId)).catch(() => {});
+      throw err;
+    }
+
+    // Index push last, after the new fact is durably stored and the old one
+    // superseded, for the same pruning invariant as addFact.
+    await kv.lpush(INDEX_KEY, newId);
+
+    return { old: updatedOld(old), neu };
   }
 
   /**

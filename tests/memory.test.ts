@@ -125,6 +125,92 @@ describe("delete_memory", () => {
   });
 });
 
+describe("index pruning", () => {
+  it("drops expired fact ids from the index so it cannot grow forever", async () => {
+    const kv = fakeKv();
+    const mem = createMemory(kv);
+    const gone = await mem.addFact("Expired fact", "test", "2026-01-01");
+    const keep = await mem.addFact("Live fact", "test", "2026-01-02");
+
+    // Simulate the 4h TTL having elapsed on the expired fact's key.
+    kv.dump().delete(`fact:${gone.id}`);
+
+    // Still works, only the live fact comes back...
+    expect((await mem.getCurrentFacts()).map((f) => f.id)).toEqual([keep.id]);
+    // ...and the index itself was pruned, not just filtered.
+    expect(await kv.lrange<string>("facts:index", 0, -1)).toEqual([keep.id]);
+  });
+
+  it("prunes many stale ids in one pass and keeps live ones", async () => {
+    const kv = fakeKv();
+    const mem = createMemory(kv);
+    const keep = await mem.addFact("Only survivor", "test", "2026-01-01");
+    const stale = await mem.addFact("One", "test", "2026-01-01");
+    await mem.addFact("Two", "test", "2026-01-01");
+    await mem.addFact("Three", "test", "2026-01-01");
+
+    // One key was hard-deleted by deleteFact, the other two expire via TTL.
+    await mem.deleteFact(stale.id);
+    const dump = kv.dump();
+    for (const [key] of dump) {
+      if (key.startsWith("fact:") && !key.endsWith(keep.id)) dump.delete(key);
+    }
+
+    expect((await mem.getCurrentFacts()).map((f) => f.id)).toEqual([keep.id]);
+    expect(await kv.lrange<string>("facts:index", 0, -1)).toEqual([keep.id]);
+  });
+});
+
+describe("updateFact failure safety", () => {
+  it("never loses the old fact when the supersede write fails", async () => {
+    const kv = fakeKv();
+    const mem = createMemory(kv);
+    const made = await mem.addFact("Favourite editor is VSCodium", "chat", "2026-01-01");
+
+    // Break writes of the OLD fact's key (the supersede step), like a KV
+    // outage mid-update. The old order of operations lost the fact here.
+    const realSet = kv.set.bind(kv);
+    (kv as { set: KvLike["set"] }).set = async (key: string, value: unknown, opts?: { ex: number }) => {
+      if (key === `fact:${made.id}`) {
+        throw new Error("KV write failed");
+      }
+      return realSet(key, value, opts);
+    };
+
+    await expect(mem.updateFact(made.id, "Favourite editor is Neovim", "chat", "2026-01-02"))
+      .rejects.toThrow("KV write failed");
+
+    (kv as { set: KvLike["set"] }).set = realSet;
+
+    // The original fact is still live and readable.
+    const facts = await mem.getCurrentFacts();
+    expect(facts).toHaveLength(1);
+    expect(facts[0].fact).toBe("Favourite editor is VSCodium");
+    expect(facts[0].superseded_by).toBeNull();
+
+    // No orphan new fact was left behind.
+    const orphans = [...kv.dump().keys()].filter(
+      (k) => k.startsWith("fact:") && k !== `fact:${made.id}`
+    );
+    expect(orphans).toEqual([]);
+  });
+
+  it("refuses a second update of the same fact and keeps the first winner", async () => {
+    const kv = fakeKv();
+    const mem = createMemory(kv);
+    const made = await mem.addFact("Uses Morphy", "chat", "2026-01-01");
+    await mem.updateFact(made.id, "Uses Morphy daily", "chat", "2026-01-02");
+
+    await expect(mem.updateFact(made.id, "Uses Morphy sometimes", "chat", "2026-01-03"))
+      .rejects.toThrow("already superseded");
+
+    // Winner's text stands, and only one live fact exists.
+    const facts = await mem.getCurrentFacts();
+    expect(facts).toHaveLength(1);
+    expect(facts[0].fact).toBe("Uses Morphy daily");
+  });
+});
+
 describe("ranked search (backwards compatible)", () => {
   const facts = [
     fact("1", "Oliver plays Microsoft Flight Simulator 2024", "2026-01-03"),
