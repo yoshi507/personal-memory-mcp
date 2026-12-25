@@ -22,6 +22,8 @@ A private, persistent memory store that AI assistants can read and update throug
 
 Any host that runs Next.js and can reach a Redis-compatible database will work. Set `MEMORY_TOKEN` and the database connection variables, then run `npm install`, `npm run build`, and `npm start`. Put it behind HTTPS, since MCP clients require it.
 
+**Linux ARM / Raspberry Pi:** supported — this is a web service with no architecture-specific binaries in the repo, so it self-hosts fine on arm64 (e.g. a Raspberry Pi running 64-bit Raspberry Pi OS) with arm64 Node.js 20+. `npm install` picks the linux-arm64 builds of Next.js's native dependencies automatically.
+
 ## MCP endpoint
 
 ```
